@@ -8,11 +8,14 @@
 import crypto from "node:crypto";
 import { prisma } from "../db/prisma.ts";
 import { adminGraphql } from "../shopify/admin.ts";
-import { isDevelopmentStore } from "../billing/adapters/shopify/development-store.ts";
+import { SHOP_PLAN_QUERY } from "../billing/adapters/shopify/development-store.ts";
 import { hashWhatsAppOtpCode, WHATSAPP_OTP_PROVIDER } from "./whatsapp-otp.ts";
 
 export const REVIEW_TEST_OTP_MODE = "review_test";
 const DEV_STORE_CACHE_MS = 10 * 60 * 1000;
+// The lookup runs inside a storefront request behind Shopify's app proxy: a slow answer
+// must not hold the sign-in up until the proxy gives up and shows an error page.
+const DEV_STORE_LOOKUP_TIMEOUT_MS = 4000;
 const devStoreCache = new Map<string, { value: boolean; at: number }>();
 
 export type ReviewTestOtpConfig = { phoneE164: string; code: string };
@@ -33,22 +36,36 @@ type Deps = {
   env?: NodeJS.ProcessEnv;
   isDevStore?: (shopDomain: string) => Promise<boolean>;
   now?: () => number;
+  timeoutMs?: number;
 };
 
 async function cachedIsDevelopmentStore(shopDomain: string, deps: Deps) {
   const now = (deps.now ?? Date.now)();
   const cached = devStoreCache.get(shopDomain);
   if (cached && now - cached.at < DEV_STORE_CACHE_MS) return cached.value;
-  const check = deps.isDevStore ?? ((domain: string) => isDevelopmentStore((query, variables, options) => adminGraphql(query, variables, { ...options, preferStoredToken: true }), domain));
-  // A failed lookup counts as "not a development store", so the number is refused; it isn't
-  // remembered, so the next try asks Shopify again.
+  const check = deps.isDevStore ?? lookUpDevelopmentStore;
+  // A failed or slow lookup counts as "not a development store", so the number is refused;
+  // it isn't remembered, so the next try asks Shopify again.
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const value = await check(shopDomain);
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("development store lookup timed out")), deps.timeoutMs ?? DEV_STORE_LOOKUP_TIMEOUT_MS);
+    });
+    const value = await Promise.race([check(shopDomain), timeout]);
     devStoreCache.set(shopDomain, { value, at: now });
     return value;
-  } catch {
+  } catch (error) {
+    console.warn("[OTP REVIEW TEST LOOKUP FAILED]", { shopDomain, message: error instanceof Error ? error.message : String(error) });
     return false;
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+/** shop.plan.partnerDevelopment; errors are thrown (not read as "no") so they aren't cached. */
+async function lookUpDevelopmentStore(shopDomain: string): Promise<boolean> {
+  const data = await adminGraphql<{ shop?: { plan?: { partnerDevelopment?: boolean | null } | null } | null }>(SHOP_PLAN_QUERY, {}, { shopDomain, preferStoredToken: true });
+  return data?.shop?.plan?.partnerDevelopment === true;
 }
 
 /**

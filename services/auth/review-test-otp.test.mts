@@ -61,3 +61,14 @@ test("a failed development-store lookup isn't remembered", async () => {
   fail = false;
   assert.deepEqual(await reviewTestOtpFor(shop, "+919000000001", { env, isDevStore, now: () => 1000 }), { phoneE164: "+919000000001", code: "246810" });
 });
+
+test("a slow development-store lookup is cut short and not remembered", async () => {
+  __resetReviewTestOtpCacheForTests();
+  let slow = true;
+  const isDevStore = () => slow ? new Promise<boolean>(() => {}) : Promise.resolve(true);
+  const started = Date.now();
+  assert.equal(await reviewTestOtpFor(shop, "+919000000001", { env, isDevStore, timeoutMs: 50, now: () => 0 }), null);
+  assert.ok(Date.now() - started < 1000, "gives up quickly");
+  slow = false;
+  assert.deepEqual(await reviewTestOtpFor(shop, "+919000000001", { env, isDevStore, timeoutMs: 50, now: () => 1000 }), { phoneE164: "+919000000001", code: "246810" });
+});
