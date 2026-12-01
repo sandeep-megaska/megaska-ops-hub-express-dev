@@ -40,17 +40,34 @@ async function cachedIsDevelopmentStore(shopDomain: string, deps: Deps) {
   const cached = devStoreCache.get(shopDomain);
   if (cached && now - cached.at < DEV_STORE_CACHE_MS) return cached.value;
   const check = deps.isDevStore ?? ((domain: string) => isDevelopmentStore((query, variables, options) => adminGraphql(query, variables, { ...options, preferStoredToken: true }), domain));
-  // A failed lookup counts as "not a development store", so the number is refused.
-  const value = await check(shopDomain).catch(() => false);
-  devStoreCache.set(shopDomain, { value, at: now });
-  return value;
+  // A failed lookup counts as "not a development store", so the number is refused; it isn't
+  // remembered, so the next try asks Shopify again.
+  try {
+    const value = await check(shopDomain);
+    devStoreCache.set(shopDomain, { value, at: now });
+    return value;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The stores Shopify's App Store reviewers test on (app-review-<app>-r<review>-….myshopify.com).
+ * They aren't always reported as development stores, and the reviewer test number must work on them.
+ */
+export function isShopifyAppReviewStore(shopDomain: string): boolean {
+  return /^app-review-[a-z0-9-]+\.myshopify\.com$/i.test(String(shopDomain || "").trim());
 }
 
 /** The reviewer test code for this request, or null when it doesn't apply. */
 export async function reviewTestOtpFor(shop: { shopDomain: string }, phoneE164: string, deps: Deps = {}): Promise<ReviewTestOtpConfig | null> {
   const config = reviewTestOtpConfig(deps.env);
   if (!config || normalizePhone(phoneE164) !== config.phoneE164) return null;
-  return (await cachedIsDevelopmentStore(shop.shopDomain, deps)) ? config : null;
+  if (isShopifyAppReviewStore(shop.shopDomain)) return config;
+  if (await cachedIsDevelopmentStore(shop.shopDomain, deps)) return config;
+  // The reviewer number on a store that isn't a review or development store: say why it goes through normal OTP.
+  console.warn("[OTP REVIEW TEST REFUSED]", { shopDomain: shop.shopDomain, reason: "not a development or app review store" });
+  return null;
 }
 
 export async function createReviewTestOtpChallenge(input: { shopId: string; phoneE164: string; code: string; expiresAt: Date }) {

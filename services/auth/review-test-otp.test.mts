@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { __resetReviewTestOtpCacheForTests, reviewTestOtpConfig, reviewTestOtpFor } from "./review-test-otp.ts";
+import { __resetReviewTestOtpCacheForTests, isShopifyAppReviewStore, reviewTestOtpConfig, reviewTestOtpFor } from "./review-test-otp.ts";
 import { hashWhatsAppOtpCode, whatsAppOtpCodeMatches } from "./whatsapp-otp.ts";
 
 const env = { REVIEW_OTP_PHONE: "+91 90000 00001", REVIEW_OTP_CODE: "246810" } as unknown as NodeJS.ProcessEnv;
@@ -39,4 +39,25 @@ test("the stored challenge verifies through the existing WhatsApp code check", (
   const hash = hashWhatsAppOtpCode("challenge-1", "246810");
   assert.equal(whatsAppOtpCodeMatches("challenge-1", "246810", hash), true);
   assert.equal(whatsAppOtpCodeMatches("challenge-1", "000000", hash), false);
+});
+
+
+test("Shopify's app review stores accept the test number even when not reported as development stores", async () => {
+  __resetReviewTestOtpCacheForTests();
+  const review = { shopDomain: "app-review-db28cfb0-r222547-a0.myshopify.com" };
+  assert.equal(isShopifyAppReviewStore(review.shopDomain), true);
+  assert.equal(isShopifyAppReviewStore("app-review.example.com"), false);
+  assert.equal(isShopifyAppReviewStore("my-app-review-store.myshopify.com"), false, "only the reviewers' own prefix");
+  assert.deepEqual(await reviewTestOtpFor(review, "+919000000001", { env, isDevStore: async () => false }), { phoneE164: "+919000000001", code: "246810" });
+  assert.equal(await reviewTestOtpFor(review, "+919000000002", { env, isDevStore: async () => false }), null, "still only the configured number");
+  assert.equal(await reviewTestOtpFor(review, "+919000000001", { env: {} as NodeJS.ProcessEnv, isDevStore: async () => true }), null, "still only when configured");
+});
+
+test("a failed development-store lookup isn't remembered", async () => {
+  __resetReviewTestOtpCacheForTests();
+  let fail = true;
+  const isDevStore = async () => { if (fail) throw new Error("Shopify down"); return true; };
+  assert.equal(await reviewTestOtpFor(shop, "+919000000001", { env, isDevStore, now: () => 0 }), null);
+  fail = false;
+  assert.deepEqual(await reviewTestOtpFor(shop, "+919000000001", { env, isDevStore, now: () => 1000 }), { phoneE164: "+919000000001", code: "246810" });
 });
