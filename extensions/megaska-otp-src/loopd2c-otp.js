@@ -1634,7 +1634,7 @@ function renderSuccessStep(message) {
       state.requesting = false;
       applyOtpDeliveryChannel(payload);
       renderStep();
-      focusOtpInput(0);
+      continueAfterCodeSent();
     } catch (error) {
       state.requesting = false;
       state.step = "phone";
@@ -1677,6 +1677,18 @@ function renderSuccessStep(message) {
     if (!pendingAction || pendingAction.type !== "navigate") return;
     if (!window.MegaskaAuth || typeof window.MegaskaAuth.prefetchActiveCartContext !== "function") return;
     window.MegaskaAuth.prefetchActiveCartContext().catch(() => {});
+  }
+
+  // Once the code has been sent: the shopper may already have typed it while the request was
+  // on its way (a reviewer who knows the test code, or a slow network). Submit a full code at
+  // once, and otherwise leave the cursor where they are typing instead of jumping back to box 1.
+  function continueAfterCodeSent() {
+    const typed = state.otpDigits.filter(Boolean).length;
+    if (typed === OTP_LENGTH) {
+      submitOtpIfReady();
+      return;
+    }
+    if (typed === 0) focusOtpInput(0);
   }
 
   function collectOtpDigits() {
@@ -2034,6 +2046,8 @@ async function completeAuthenticatedLogin(sessionCustomer, options) {
 
     state.requesting = true;
     state.errorMessage = "";
+    // A new code is on its way: clear the old one now, so digits typed while it is sent are kept.
+    state.otpDigits = ["", "", "", ""];
     renderStep();
 
     try {
@@ -2043,10 +2057,9 @@ async function completeAuthenticatedLogin(sessionCustomer, options) {
       }
       state.requesting = false;
       state.lastRequestedPhone = state.normalizedPhone;
-      state.otpDigits = ["", "", "", ""];
       applyOtpDeliveryChannel(getOtpRequestPayload(otpRequestResponse));
       renderStep();
-      focusOtpInput(0);
+      continueAfterCodeSent();
       startResendTimer();
     } catch (error) {
       state.requesting = false;
@@ -2061,6 +2074,8 @@ async function completeAuthenticatedLogin(sessionCustomer, options) {
 
     state.requesting = true;
     state.errorMessage = "";
+    // A new code is on its way: clear the old one now, so digits typed while it is sent are kept.
+    state.otpDigits = ["", "", "", ""];
     renderStep();
 
     try {
@@ -2069,11 +2084,10 @@ async function completeAuthenticatedLogin(sessionCustomer, options) {
         throw new Error(getOtpRequestErrorMessage(otpRequestResponse));
       }
       state.requesting = false;
-      state.otpDigits = ["", "", "", ""];
       applyOtpDeliveryChannel(getOtpRequestPayload(otpRequestResponse));
       if (state.otpChannel === "sms") state.statusMessage = "📱 Code sent by SMS";
       renderStep();
-      focusOtpInput(0);
+      continueAfterCodeSent();
       startResendTimer();
     } catch (error) {
       state.requesting = false;
